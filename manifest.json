@@ -1,0 +1,11 @@
+{
+  "display_name": "画师串随身抽屉",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Mowi",
+  "version": "1.1.0",
+  "homePage": ""
+}
