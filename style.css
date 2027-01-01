@@ -18,6 +18,25 @@
   user-select: none;
   touch-action: manipulation;
 }
+#pd-drawer-fab.pd-hidden { display: none !important; }
+
+#pd-ext-settings .pd-ext-status {
+  font-size: 12px;
+  opacity: 0.72;
+  margin: 2px 0 8px;
+}
+#pd-ext-settings .pd-ext-btn {
+  width: 100%;
+  justify-content: center;
+  margin: 6px 0;
+}
+#pd-ext-settings .pd-ext-tip {
+  display: block;
+  font-size: 12px;
+  opacity: 0.72;
+  line-height: 1.5;
+  margin-top: 4px;
+}
 
 #pd-drawer-mask {
   position: fixed;
