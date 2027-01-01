@@ -1,12 +1,13 @@
 (() => {
-  if (document.getElementById('mowi-drawer-fab')) return;
+  if (document.getElementById('pd-drawer-fab')) return;
 
-  const STORAGE_URL = 'mowi_drawer_api_url';
-  const STORAGE_CACHE = 'mowi_drawer_cache_v2';
+  const STORAGE_URL = 'pd_drawer_api_url';
+  const STORAGE_CACHE = 'pd_drawer_cache_v3';
+  const STORAGE_IMG = 'pd_drawer_show_img';
   const TAB_ORDER = ['artists', 'prompts', 'negatives', 'combos'];
   const LABEL_MAP = {
     artists: '画师串',
-    prompts: '提示词',
+    prompts: '单独提示词',
     negatives: '负面词',
     combos: '搭配存档',
   };
@@ -14,10 +15,15 @@
   let collections = {};
   let artistMap = {};
   let negativeMap = {};
+  let combosByArtist = {};
   let copyPayloads = [];
+  let lightboxPayloads = [];
+  let activeLbActions = [];
   let activeCat = '';
   let activeTag = '全部';
   let searchText = '';
+  let showImages = localStorage.getItem(STORAGE_IMG) !== '0';
+  let clearTimer = null;
 
   const escapeHtml = (s = '') =>
     String(s)
@@ -40,6 +46,20 @@
     if (!sb) return sa;
     return /[,，]$/.test(sa) ? `${sa}\n${sb}` : `${sa},\n${sb}`;
   };
+
+  function buildImageUrl(filename) {
+    if (!filename) return '';
+    if (/^https?:\/\//i.test(filename)) return filename;
+    const apiUrl = (localStorage.getItem(STORAGE_URL) || '').trim();
+    if (!apiUrl) return '';
+    try {
+      const base = new URL(apiUrl);
+      if (filename.startsWith('/')) return `${base.origin}${filename}`;
+      return `${base.origin}/api/images/${encodeURIComponent(filename)}`;
+    } catch (_) {
+      return '';
+    }
+  }
 
   async function copyText(text) {
     try {
@@ -80,75 +100,144 @@
   function buildMaps() {
     artistMap = {};
     negativeMap = {};
+    combosByArtist = {};
     (collections.artists || []).forEach((a) => { if (a.id) artistMap[a.id] = a; });
     (collections.negatives || []).forEach((n) => { if (n.id) negativeMap[n.id] = n; });
+    (collections.combos || []).forEach((c) => {
+      if (!c.artist_id) return;
+      if (!combosByArtist[c.artist_id]) combosByArtist[c.artist_id] = [];
+      combosByArtist[c.artist_id].push(c);
+    });
+    Object.values(combosByArtist).forEach((arr) => {
+      arr.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+    });
   }
 
   const fab = document.createElement('div');
-  fab.id = 'mowi-drawer-fab';
+  fab.id = 'pd-drawer-fab';
   fab.textContent = '画师串';
 
   const mask = document.createElement('div');
-  mask.id = 'mowi-drawer-mask';
+  mask.id = 'pd-drawer-mask';
 
   const panel = document.createElement('div');
-  panel.id = 'mowi-drawer-panel';
+  panel.id = 'pd-drawer-panel';
   panel.innerHTML = `
-    <div class="mowi-header">
-      <span class="mowi-header-title">随身词库</span>
-      <div class="mowi-header-actions">
-        <button class="mowi-btn" id="mowi-refresh">刷新</button>
-        <button class="mowi-btn" id="mowi-toggle-cfg">地址</button>
-        <button class="mowi-btn" id="mowi-close">关闭</button>
+    <div class="pd-header">
+      <span class="pd-header-title">随身词库</span>
+      <div class="pd-header-actions">
+        <button class="pd-btn" id="pd-toggle-img"></button>
+        <button class="pd-btn" id="pd-refresh">刷新</button>
+        <button class="pd-btn" id="pd-toggle-cfg">地址</button>
+        <button class="pd-btn" id="pd-close">关闭</button>
       </div>
     </div>
-    <div class="mowi-settings" id="mowi-cfg-bar">
-      <input class="mowi-input" id="mowi-url-input" placeholder="填入你的 /api/data 完整网址" />
-      <button class="mowi-btn primary" id="mowi-save-url">保存</button>
+    <div class="pd-settings" id="pd-cfg-bar">
+      <input class="pd-input" id="pd-url-input" placeholder="填入你的 /api/data 完整网址" />
+      <button class="pd-btn primary" id="pd-save-url">保存</button>
     </div>
-    <div class="mowi-controls">
-      <input class="mowi-input" id="mowi-search" placeholder="搜标题 / 画师名 / 提示词 / 备注..." />
-      <div class="mowi-tabs" id="mowi-tabs"></div>
-      <div class="mowi-tags" id="mowi-tags"></div>
+    <div class="pd-controls">
+      <input class="pd-input" id="pd-search" placeholder="搜标题 / 画师名 / 提示词 / 备注..." />
+      <div class="pd-tabs" id="pd-tabs"></div>
+      <div class="pd-tags" id="pd-tags"></div>
     </div>
-    <div class="mowi-list" id="mowi-list">
-      <div class="mowi-status">点右上角「地址」填入你的网站数据链接</div>
+    <div class="pd-list" id="pd-list">
+      <div class="pd-status">点右上角「地址」填入你的网站数据链接</div>
     </div>
   `;
 
-  document.body.append(fab, mask, panel);
+  const lightbox = document.createElement('div');
+  lightbox.id = 'pd-lightbox';
+  lightbox.innerHTML = `
+    <div class="pd-lb-header">
+      <div>
+        <div class="pd-lb-title" id="pd-lb-title"></div>
+        <div class="pd-lb-sub" id="pd-lb-sub"></div>
+      </div>
+      <button class="pd-btn" id="pd-lb-close">关闭</button>
+    </div>
+    <div class="pd-lb-img-wrap" id="pd-lb-img-wrap"></div>
+    <div class="pd-lb-actions" id="pd-lb-actions"></div>
+  `;
 
-  const urlInput = panel.querySelector('#mowi-url-input');
-  const cfgBar = panel.querySelector('#mowi-cfg-bar');
-  const searchInput = panel.querySelector('#mowi-search');
-  const tabsEl = panel.querySelector('#mowi-tabs');
-  const tagsEl = panel.querySelector('#mowi-tags');
-  const listEl = panel.querySelector('#mowi-list');
+  document.body.append(fab, mask, panel, lightbox);
+
+  const toggleImgBtn = panel.querySelector('#pd-toggle-img');
+  const urlInput = panel.querySelector('#pd-url-input');
+  const cfgBar = panel.querySelector('#pd-cfg-bar');
+  const searchInput = panel.querySelector('#pd-search');
+  const tabsEl = panel.querySelector('#pd-tabs');
+  const tagsEl = panel.querySelector('#pd-tags');
+  const listEl = panel.querySelector('#pd-list');
+  const lbTitleEl = lightbox.querySelector('#pd-lb-title');
+  const lbSubEl = lightbox.querySelector('#pd-lb-sub');
+  const lbImgWrap = lightbox.querySelector('#pd-lb-img-wrap');
+  const lbActionsEl = lightbox.querySelector('#pd-lb-actions');
 
   urlInput.value = localStorage.getItem(STORAGE_URL) || '';
+
+  function syncImgToggleLabel() {
+    toggleImgBtn.textContent = showImages ? '看图：开' : '看图：关';
+    toggleImgBtn.classList.toggle('primary', showImages);
+  }
+  syncImgToggleLabel();
 
   function makeCopyBtn(label, text, primary = false) {
     const cid = copyPayloads.length;
     copyPayloads.push(text || '');
-    return `<button class="mowi-btn mowi-copy-btn ${primary ? 'primary' : ''}" data-cid="${cid}">${escapeHtml(label)}</button>`;
+    return `<button class="pd-btn pd-copy-btn ${primary ? 'primary' : ''}" data-cid="${cid}">${escapeHtml(label)}</button>`;
+  }
+
+  function makeThumbHtml(imgName, badgeText, lbInfo) {
+    const url = buildImageUrl(imgName);
+    if (!url) return '';
+    const lid = lightboxPayloads.length;
+    lightboxPayloads.push({ ...lbInfo, imgUrl: url });
+    return `
+      <button class="pd-thumb" data-lid="${lid}" type="button" title="点击查看大图">
+        <img src="${escapeHtml(url)}" loading="lazy" decoding="async" alt="" />
+        ${badgeText ? `<span class="pd-thumb-badge">${escapeHtml(badgeText)}</span>` : ''}
+      </button>
+    `;
+  }
+
+  function openLightbox(lid) {
+    const info = lightboxPayloads[lid];
+    if (!info) return;
+    lbTitleEl.textContent = info.title || '';
+    lbSubEl.textContent = info.subtitle || '';
+    lbImgWrap.innerHTML = `<img src="${escapeHtml(info.imgUrl)}" decoding="async" alt="" />`;
+    activeLbActions = info.actions || [];
+    lbActionsEl.innerHTML = activeLbActions
+      .map((act, idx) => `<button class="pd-btn pd-lb-copy ${act.primary ? 'primary' : ''}" data-aid="${idx}">${escapeHtml(act.label)}</button>`)
+      .join('');
+    lightbox.classList.add('open');
+  }
+
+  function closeLightbox() {
+    lightbox.classList.remove('open');
+    lbImgWrap.innerHTML = '';
+    lbActionsEl.innerHTML = '';
+    activeLbActions = [];
   }
 
   function render() {
     copyPayloads = [];
+    lightboxPayloads = [];
     const cats = Object.keys(collections).filter((c) => collections[c].length > 0);
     if (!cats.length) {
       tabsEl.innerHTML = '';
       tagsEl.innerHTML = '';
       const hasUrl = Boolean((localStorage.getItem(STORAGE_URL) || '').trim());
       listEl.innerHTML = hasUrl
-        ? '<div class="mowi-status">暂无数据，点右上角「刷新」试试</div>'
-        : '<div class="mowi-status">先在上方填入你的网站数据地址并点「保存」</div>';
+        ? '<div class="pd-status">暂无数据，点右上角「刷新」试试</div>'
+        : '<div class="pd-status">先在上方填入你的网站数据地址并点「保存」</div>';
       return;
     }
     if (!activeCat || !collections[activeCat]) activeCat = cats[0];
 
     tabsEl.innerHTML = cats
-      .map((c) => `<button class="mowi-chip ${c === activeCat ? 'active' : ''}" data-cat="${escapeHtml(c)}">${escapeHtml(LABEL_MAP[c] || c)} (${collections[c].length})</button>`)
+      .map((c) => `<button class="pd-chip ${c === activeCat ? 'active' : ''}" data-cat="${escapeHtml(c)}">${escapeHtml(LABEL_MAP[c] || c)} (${collections[c].length})</button>`)
       .join('');
 
     const items = [...(collections[activeCat] || [])].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
@@ -157,7 +246,7 @@
     items.forEach((it) => parseTags(it.tags).forEach((t) => tagSet.add(t)));
     if (!tagSet.has(activeTag)) activeTag = '全部';
     tagsEl.innerHTML = tagSet.size > 1
-      ? [...tagSet].map((t) => `<button class="mowi-chip ${t === activeTag ? 'active' : ''}" data-tag="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join('')
+      ? [...tagSet].map((t) => `<button class="pd-chip ${t === activeTag ? 'active' : ''}" data-tag="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join('')
       : '';
 
     const kw = searchText.trim().toLowerCase();
@@ -180,11 +269,12 @@
     });
 
     if (!filtered.length) {
-      listEl.innerHTML = '<div class="mowi-status">没有找到匹配的条目</div>';
+      listEl.innerHTML = '<div class="pd-status">没有找到匹配的条目</div>';
       return;
     }
 
     listEl.innerHTML = filtered.map((it) => {
+      const isArtist = activeCat === 'artists';
       const isCombo = activeCat === 'combos';
       const mainText = isCombo ? (it.extra_prompt || '') : (it.prompt || '');
       const linkedArtist = it.artist_id ? artistMap[it.artist_id] : null;
@@ -196,7 +286,7 @@
       if (isCombo) {
         if (linkedArtist) {
           buttons.push(makeCopyBtn('画师+词', joinPrompts(linkedArtist.prompt, mainText), true));
-          buttons.push(makeCopyBtn('仅提示词', mainText));
+          buttons.push(makeCopyBtn('仅搭配词', mainText));
         } else {
           buttons.push(makeCopyBtn('复制词', mainText, true));
         }
@@ -211,20 +301,71 @@
       }
 
       const badges = [
-        ...tags.map((t) => `<span class="mowi-mini-tag">${escapeHtml(t)}</span>`),
-        linkedArtist ? `<span class="mowi-mini-tag link">画师：${escapeHtml(linkedArtist.title)}</span>` : '',
-        linkedNeg ? `<span class="mowi-mini-tag link">负面：${escapeHtml(linkedNeg.title)}</span>` : '',
+        ...tags.map((t) => `<span class="pd-mini-tag">${escapeHtml(t)}</span>`),
+        linkedArtist ? `<span class="pd-mini-tag link">画师：${escapeHtml(linkedArtist.title)}</span>` : '',
+        linkedNeg ? `<span class="pd-mini-tag link">负面：${escapeHtml(linkedNeg.title)}</span>` : '',
       ].filter(Boolean);
 
+      // 仅在“看图：开”时挂载缩略图 DOM，关闭时完全不渲染以节省 iOS 内存
+      const thumbHtmlList = [];
+      if (showImages) {
+        if (isArtist) {
+          const childCombos = combosByArtist[it.id] || [];
+          childCombos.forEach((cmb) => {
+            const cNeg = cmb.negative_id ? negativeMap[cmb.negative_id] : null;
+            const lbActs = [{ label: '复制画师串', text: it.prompt || '', primary: true }];
+            if (cmb.extra_prompt) {
+              lbActs.push({ label: '画师+搭配', text: joinPrompts(it.prompt, cmb.extra_prompt) });
+              lbActs.push({ label: '仅搭配词', text: cmb.extra_prompt });
+            }
+            if (cNeg) {
+              lbActs.push({ label: '复制负面', text: cNeg.prompt || '' });
+            }
+            const cImgs = Array.isArray(cmb.images) ? cmb.images : [];
+            cImgs.forEach((img) => {
+              const html = makeThumbHtml(img, cmb.title || '例图', {
+                title: cmb.title ? `${title} · ${cmb.title}` : title,
+                subtitle: cNeg ? `负面词：${cNeg.title}` : '',
+                actions: lbActs,
+              });
+              if (html) thumbHtmlList.push(html);
+            });
+          });
+        } else if (Array.isArray(it.images) && it.images.length) {
+          const lbActs = [];
+          if (isCombo) {
+            if (linkedArtist) {
+              lbActs.push({ label: '画师+词', text: joinPrompts(linkedArtist.prompt, mainText), primary: true });
+              lbActs.push({ label: '仅搭配词', text: mainText });
+            } else {
+              lbActs.push({ label: '复制词', text: mainText, primary: true });
+            }
+            if (linkedNeg) lbActs.push({ label: '复制负面', text: linkedNeg.prompt || '' });
+          } else {
+            lbActs.push({ label: '复制', text: mainText, primary: true });
+            if (linkedArtist) lbActs.push({ label: '画师+词', text: joinPrompts(linkedArtist.prompt, mainText) });
+          }
+          it.images.forEach((img) => {
+            const html = makeThumbHtml(img, '', {
+              title: linkedArtist && isCombo ? `${linkedArtist.title} · ${title}` : title,
+              subtitle: linkedNeg ? `负面词：${linkedNeg.title}` : '',
+              actions: lbActs,
+            });
+            if (html) thumbHtmlList.push(html);
+          });
+        }
+      }
+
       return `
-        <div class="mowi-card">
-          <div class="mowi-card-top">
-            <span class="mowi-card-title">${escapeHtml(title)}</span>
-            <div class="mowi-card-actions">${buttons.join('')}</div>
+        <div class="pd-card">
+          <div class="pd-card-top">
+            <span class="pd-card-title">${escapeHtml(title)}</span>
+            <div class="pd-card-actions">${buttons.join('')}</div>
           </div>
-          ${badges.length ? `<div class="mowi-card-meta">${badges.join('')}</div>` : ''}
-          ${it.note ? `<div class="mowi-card-note">${escapeHtml(it.note)}</div>` : ''}
-          ${mainText ? `<div class="mowi-card-prompt" title="点一下展开或收起">${escapeHtml(mainText)}</div>` : ''}
+          ${badges.length ? `<div class="pd-card-meta">${badges.join('')}</div>` : ''}
+          ${it.note ? `<div class="pd-card-note">${escapeHtml(it.note)}</div>` : ''}
+          ${mainText ? `<div class="pd-card-prompt" title="点一下展开或收起">${escapeHtml(mainText)}</div>` : ''}
+          ${thumbHtmlList.length ? `<div class="pd-thumbs">${thumbHtmlList.join('')}</div>` : ''}
         </div>
       `;
     }).join('');
@@ -237,7 +378,7 @@
       render();
       return;
     }
-    if (!silent) listEl.innerHTML = '<div class="mowi-status">正在拉取最新词库...</div>';
+    if (!silent) listEl.innerHTML = '<div class="pd-status">正在拉取最新词库...</div>';
     try {
       const res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -245,15 +386,16 @@
       collections = normalizeData(json);
       buildMaps();
       localStorage.setItem(STORAGE_CACHE, JSON.stringify(collections));
-      render();
+      if (panel.classList.contains('open')) render();
     } catch (err) {
       if (!Object.keys(collections).length) {
-        listEl.innerHTML = `<div class="mowi-status">拉取失败：${escapeHtml(err.message)}<br/>请确认 1Panel 已给网站加上跨域放行</div>`;
+        listEl.innerHTML = `<div class="pd-status">拉取失败：${escapeHtml(err.message)}<br/>请检查地址及跨域放行规则</div>`;
       }
     }
   }
 
   const openDrawer = () => {
+    clearTimeout(clearTimer);
     mask.classList.add('open');
     panel.classList.add('open');
     const url = (localStorage.getItem(STORAGE_URL) || '').trim();
@@ -272,19 +414,38 @@
         } catch (_) {}
       }
       fetchData(Boolean(cached));
+    } else {
+      render();
     }
   };
+
   const closeDrawer = () => {
+    closeLightbox();
     mask.classList.remove('open');
     panel.classList.remove('open');
+    // 动画结束后清空列表中的图片与卡片节点，帮助 iOS 及时释放解码内存
+    clearTimeout(clearTimer);
+    clearTimer = setTimeout(() => {
+      if (!panel.classList.contains('open')) {
+        listEl.innerHTML = '';
+        copyPayloads = [];
+        lightboxPayloads = [];
+      }
+    }, 240);
   };
 
   fab.addEventListener('click', openDrawer);
   mask.addEventListener('click', closeDrawer);
-  panel.querySelector('#mowi-close').addEventListener('click', closeDrawer);
-  panel.querySelector('#mowi-refresh').addEventListener('click', () => fetchData(false));
-  panel.querySelector('#mowi-toggle-cfg').addEventListener('click', () => cfgBar.classList.toggle('open'));
-  panel.querySelector('#mowi-save-url').addEventListener('click', () => {
+  panel.querySelector('#pd-close').addEventListener('click', closeDrawer);
+  panel.querySelector('#pd-refresh').addEventListener('click', () => fetchData(false));
+  panel.querySelector('#pd-toggle-cfg').addEventListener('click', () => cfgBar.classList.toggle('open'));
+  toggleImgBtn.addEventListener('click', () => {
+    showImages = !showImages;
+    localStorage.setItem(STORAGE_IMG, showImages ? '1' : '0');
+    syncImgToggleLabel();
+    render();
+  });
+  panel.querySelector('#pd-save-url').addEventListener('click', () => {
     const val = urlInput.value.trim();
     localStorage.setItem(STORAGE_URL, val);
     cfgBar.classList.remove('open');
@@ -308,8 +469,9 @@
     activeTag = btn.dataset.tag;
     render();
   });
+
   listEl.addEventListener('click', async (e) => {
-    const copyBtn = e.target.closest('.mowi-copy-btn');
+    const copyBtn = e.target.closest('.pd-copy-btn');
     if (copyBtn) {
       const ok = await copyText(copyPayloads[Number(copyBtn.dataset.cid)] || '');
       const old = copyBtn.textContent;
@@ -317,7 +479,33 @@
       setTimeout(() => { copyBtn.textContent = old; }, 1200);
       return;
     }
-    const promptBox = e.target.closest('.mowi-card-prompt');
+    const thumbBtn = e.target.closest('.pd-thumb');
+    if (thumbBtn) {
+      openLightbox(Number(thumbBtn.dataset.lid));
+      return;
+    }
+    const promptBox = e.target.closest('.pd-card-prompt');
     if (promptBox) promptBox.classList.toggle('expanded');
+  });
+
+  listEl.addEventListener('error', (e) => {
+    if (e.target && e.target.tagName === 'IMG') {
+      e.target.classList.add('pd-img-broken');
+    }
+  }, true);
+
+  lightbox.addEventListener('click', async (e) => {
+    const copyBtn = e.target.closest('.pd-lb-copy');
+    if (copyBtn) {
+      const act = activeLbActions[Number(copyBtn.dataset.aid)];
+      const ok = await copyText(act ? act.text : '');
+      const old = copyBtn.textContent;
+      copyBtn.textContent = ok ? '已复制' : '失败';
+      setTimeout(() => { copyBtn.textContent = old; }, 1200);
+      return;
+    }
+    if (e.target === lightbox || e.target === lbImgWrap || e.target.closest('#pd-lb-close')) {
+      closeLightbox();
+    }
   });
 })();
