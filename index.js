@@ -4,6 +4,7 @@
   const STORAGE_URL = 'pd_drawer_api_url';
   const STORAGE_CACHE = 'pd_drawer_cache_v3';
   const STORAGE_IMG = 'pd_drawer_show_img';
+  const STORAGE_ENABLED = 'pd_drawer_fab_enabled';
   const TAB_ORDER = ['artists', 'prompts', 'negatives', 'combos'];
   const LABEL_MAP = {
     artists: '画师串',
@@ -23,6 +24,7 @@
   let activeTag = '全部';
   let searchText = '';
   let showImages = localStorage.getItem(STORAGE_IMG) !== '0';
+  let fabEnabled = localStorage.getItem(STORAGE_ENABLED) !== '0';
   let clearTimer = null;
 
   const escapeHtml = (s = '') =>
@@ -306,7 +308,6 @@
         linkedNeg ? `<span class="pd-mini-tag link">负面：${escapeHtml(linkedNeg.title)}</span>` : '',
       ].filter(Boolean);
 
-      // 仅在“看图：开”时挂载缩略图 DOM，关闭时完全不渲染以节省 iOS 内存
       const thumbHtmlList = [];
       if (showImages) {
         if (isArtist) {
@@ -423,7 +424,6 @@
     closeLightbox();
     mask.classList.remove('open');
     panel.classList.remove('open');
-    // 动画结束后清空列表中的图片与卡片节点，帮助 iOS 及时释放解码内存
     clearTimeout(clearTimer);
     clearTimer = setTimeout(() => {
       if (!panel.classList.contains('open')) {
@@ -433,6 +433,65 @@
       }
     }, 240);
   };
+
+  function applyFabVisibility() {
+    fab.classList.toggle('pd-hidden', !fabEnabled);
+    if (!fabEnabled && panel.classList.contains('open')) {
+      closeDrawer();
+    }
+    const chk = document.getElementById('pd-ext-enable');
+    const st = document.getElementById('pd-ext-status');
+    if (chk) chk.checked = fabEnabled;
+    if (st) st.textContent = fabEnabled ? '右侧悬浮条已开启' : '右侧悬浮条已关闭';
+  }
+
+  function mountExtSettings() {
+    if (document.getElementById('pd-ext-settings')) return true;
+    const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+    if (!host) return false;
+
+    const wrap = document.createElement('div');
+    wrap.id = 'pd-ext-settings';
+    wrap.innerHTML = `
+      <div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+          <b>随身词库抽屉</b>
+          <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+          <label class="checkbox_label" for="pd-ext-enable">
+            <input type="checkbox" id="pd-ext-enable" />
+            <span>启用右侧「画师串」悬浮条</span>
+          </label>
+          <div class="pd-ext-status" id="pd-ext-status"></div>
+          <div class="menu_button pd-ext-btn" id="pd-ext-open-drawer">打开随身词库抽屉</div>
+          <small class="pd-ext-tip">关闭后隐藏右侧悬浮条并释放列表图片内存；保留数据地址与缓存。开关即时生效，无需刷新。</small>
+        </div>
+      </div>
+    `;
+    host.appendChild(wrap);
+
+    const chk = wrap.querySelector('#pd-ext-enable');
+    chk.addEventListener('change', () => {
+      fabEnabled = chk.checked;
+      localStorage.setItem(STORAGE_ENABLED, fabEnabled ? '1' : '0');
+      applyFabVisibility();
+    });
+
+    wrap.querySelector('#pd-ext-open-drawer').addEventListener('click', openDrawer);
+
+    applyFabVisibility();
+    return true;
+  }
+
+  applyFabVisibility();
+  if (!mountExtSettings()) {
+    const observer = new MutationObserver(() => {
+      if (mountExtSettings()) observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    setTimeout(() => observer.disconnect(), 20000);
+  }
 
   fab.addEventListener('click', openDrawer);
   mask.addEventListener('click', closeDrawer);
